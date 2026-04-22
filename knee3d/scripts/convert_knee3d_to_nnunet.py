@@ -262,13 +262,27 @@ def main() -> None:
         logger.error("No matching pairs found. Check S3 paths and naming conventions.")
         return
 
-    # Download and rename
+    upload_prefix = None
+    if args.upload_bucket:
+        upload_prefix = args.upload_prefix or f"datasets/Task{args.task_id}_Knee3D"
+
+    # Download, rename, and optionally stream-upload each file to save disk space
     for i, m in enumerate(mapping, start=1):
         logger.info(
-            f"[{i}/{len(mapping)}] Downloading {m['original_image_name']} -> {m['nnunet_image_name']}"
+            f"[{i}/{len(mapping)}] Processing {m['original_image_name']} -> {m['nnunet_image_name']}"
         )
-        download_file(s3, args.source_bucket, m["original_image_s3_key"], str(images_dir / m["nnunet_image_name"]))
-        download_file(s3, args.source_bucket, m["original_label_s3_key"], str(labels_dir / m["nnunet_label_name"]))
+        img_path = str(images_dir / m["nnunet_image_name"])
+        lbl_path = str(labels_dir / m["nnunet_label_name"])
+
+        download_file(s3, args.source_bucket, m["original_image_s3_key"], img_path)
+        download_file(s3, args.source_bucket, m["original_label_s3_key"], lbl_path)
+
+        if upload_prefix:
+            s3.upload_file(img_path, args.upload_bucket, f"{upload_prefix}/imagesTr/{m['nnunet_image_name']}")
+            s3.upload_file(lbl_path, args.upload_bucket, f"{upload_prefix}/labelsTr/{m['nnunet_label_name']}")
+            # Remove local files to free disk space
+            os.remove(img_path)
+            os.remove(lbl_path)
 
     # Generate metadata
     generate_dataset_json(output_dir, mapping)
@@ -276,18 +290,13 @@ def main() -> None:
 
     logger.info(f"Conversion complete: {len(mapping)} cases in {output_dir}")
 
-    # Optional: upload to S3
-    if args.upload_bucket:
-        upload_prefix = args.upload_prefix or f"datasets/Task{args.task_id}_Knee3D"
-        logger.info(f"Uploading to s3://{args.upload_bucket}/{upload_prefix}/")
-        for root, _, files in os.walk(output_dir):
-            for fname in files:
-                local_path = os.path.join(root, fname)
-                rel_path = os.path.relpath(local_path, output_dir)
-                s3_key = f"{upload_prefix}/{rel_path}"
-                logger.info(f"  Uploading {rel_path}")
-                s3.upload_file(local_path, args.upload_bucket, s3_key)
-        logger.info("Upload complete")
+    # Upload metadata files
+    if upload_prefix:
+        for meta_file in ["dataset.json", "name_mapping.csv"]:
+            local_path = str(output_dir / meta_file)
+            s3.upload_file(local_path, args.upload_bucket, f"{upload_prefix}/{meta_file}")
+            logger.info(f"  Uploaded {meta_file}")
+        logger.info(f"Upload complete to s3://{args.upload_bucket}/{upload_prefix}/")
 
 
 if __name__ == "__main__":
