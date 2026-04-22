@@ -17,7 +17,9 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
+import boto3
 from sklearn.model_selection import train_test_split
 
 
@@ -31,6 +33,53 @@ class CaseEntry:
     original_label_name: str | None = None
 
 
+@dataclass(frozen=True)
+class S3Ref:
+    bucket: str
+    key: str
+
+
+def _is_s3_path(path: str) -> bool:
+    return path.startswith("s3://")
+
+
+def _parse_s3_uri(s3_uri: str) -> S3Ref:
+    parsed = urlparse(s3_uri)
+    if parsed.scheme != "s3" or not parsed.netloc:
+        raise ValueError(f"Invalid S3 URI: {s3_uri}")
+    return S3Ref(bucket=parsed.netloc, key=parsed.path.lstrip("/"))
+
+
+def _load_json_from_s3(s3_client, s3_uri: str) -> dict:
+    s3_ref = _parse_s3_uri(s3_uri)
+    response = s3_client.get_object(Bucket=s3_ref.bucket, Key=s3_ref.key)
+    return json.loads(response["Body"].read().decode("utf-8"))
+
+
+def _load_csv_rows_from_s3(s3_client, s3_uri: str) -> list[dict[str, str]]:
+    s3_ref = _parse_s3_uri(s3_uri)
+    response = s3_client.get_object(Bucket=s3_ref.bucket, Key=s3_ref.key)
+    content = response["Body"].read().decode("utf-8").splitlines()
+    return list(csv.DictReader(content))
+
+
+def _write_json(output_path: str, payload: dict, s3_client) -> None:
+    if _is_s3_path(output_path):
+        s3_ref = _parse_s3_uri(output_path)
+        s3_client.put_object(
+            Bucket=s3_ref.bucket,
+            Key=s3_ref.key,
+            Body=json.dumps(payload, indent=2).encode("utf-8"),
+            ContentType="application/json",
+        )
+        return
+
+    local_output_path = Path(output_path)
+    local_output_path.parent.mkdir(parents=True, exist_ok=True)
+    with local_output_path.open("w") as fh:
+        json.dump(payload, fh, indent=2)
+
+
 def _extract_case_id_from_image(image_path: str) -> str:
     image_name = Path(image_path).name
     if not image_name.endswith("_0000.nii.gz"):
@@ -38,27 +87,35 @@ def _extract_case_id_from_image(image_path: str) -> str:
     return image_name.removesuffix("_0000.nii.gz")
 
 
-def _load_mapping_by_case_id(mapping_csv_path: Path) -> dict[str, dict[str, str]]:
-    if not mapping_csv_path.exists():
-        return {}
-
-    with mapping_csv_path.open(newline="") as fh:
-        reader = csv.DictReader(fh)
-        return {
-            f"knee3d_{row['case_id']}": row
-            for row in reader
-        }
+def _build_mapping_by_case_id(rows: list[dict[str, str]]) -> dict[str, dict[str, str]]:
+    return {f"knee3d_{row['case_id']}": row for row in rows}
 
 
-def _load_cases(dataset_dir: Path) -> list[CaseEntry]:
-    dataset_json_path = dataset_dir / "dataset.json"
-    if not dataset_json_path.exists():
-        raise FileNotFoundError(f"Missing dataset.json: {dataset_json_path}")
+def _load_cases(dataset_source: str, s3_client) -> tuple[str, list[CaseEntry]]:
+    if _is_s3_path(dataset_source):
+        dataset_ref = _parse_s3_uri(dataset_source)
+        dataset_name = Path(dataset_ref.key.rstrip("/")).name
+        dataset_json = _load_json_from_s3(s3_client, f"{dataset_source.rstrip('/')}/dataset.json")
+        try:
+            mapping_rows = _load_csv_rows_from_s3(s3_client, f"{dataset_source.rstrip('/')}/name_mapping.csv")
+        except s3_client.exceptions.NoSuchKey:
+            mapping_rows = []
+    else:
+        dataset_dir = Path(dataset_source)
+        dataset_name = dataset_dir.name
+        dataset_json_path = dataset_dir / "dataset.json"
+        if not dataset_json_path.exists():
+            raise FileNotFoundError(f"Missing dataset.json: {dataset_json_path}")
+        with dataset_json_path.open() as fh:
+            dataset_json = json.load(fh)
+        mapping_csv_path = dataset_dir / "name_mapping.csv"
+        if mapping_csv_path.exists():
+            with mapping_csv_path.open(newline="") as fh:
+                mapping_rows = list(csv.DictReader(fh))
+        else:
+            mapping_rows = []
 
-    with dataset_json_path.open() as fh:
-        dataset_json = json.load(fh)
-
-    mapping_by_case_id = _load_mapping_by_case_id(dataset_dir / "name_mapping.csv")
+    mapping_by_case_id = _build_mapping_by_case_id(mapping_rows)
     cases: list[CaseEntry] = []
 
     for item in sorted(dataset_json.get("training", []), key=lambda row: row["image"]):
@@ -76,9 +133,9 @@ def _load_cases(dataset_dir: Path) -> list[CaseEntry]:
         )
 
     if not cases:
-        raise ValueError(f"No training cases found in {dataset_json_path}")
+        raise ValueError(f"No training cases found in dataset source: {dataset_source}")
 
-    return cases
+    return dataset_name, cases
 
 
 def _serialize_cases(cases: list[CaseEntry]) -> list[dict[str, str]]:
@@ -104,7 +161,7 @@ def main() -> None:
     parser.add_argument(
         "--dataset-dir",
         required=True,
-        help="Path to the nnU-Net dataset directory (e.g. /tmp/Task101_Knee3D)",
+        help="Path or S3 URI to the nnU-Net dataset directory (e.g. /tmp/Task101_Knee3D or s3://stu-net/datasets/Task101_Knee3D/v1/)",
     )
     parser.add_argument(
         "--output",
@@ -128,12 +185,23 @@ def main() -> None:
         default="split-v1",
         help="Version name to embed in the output (default: split-v1)",
     )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="Optional AWS profile for S3 access",
+    )
+    parser.add_argument(
+        "--region",
+        default=None,
+        help="Optional AWS region for S3 access",
+    )
     args = parser.parse_args()
 
-    dataset_dir = Path(args.dataset_dir)
-    output_path = Path(args.output) if args.output else dataset_dir / f"{args.split_version}.json"
+    session = boto3.Session(profile_name=args.profile, region_name=args.region)
+    s3_client = session.client("s3")
+    output_path = args.output or f"{args.dataset_dir.rstrip('/')}/{args.split_version}.json"
 
-    cases = _load_cases(dataset_dir)
+    dataset_name, cases = _load_cases(args.dataset_dir, s3_client)
     train_cases, val_cases = train_test_split(
         cases,
         test_size=args.validation_split,
@@ -145,7 +213,7 @@ def main() -> None:
 
     payload = {
         "split_version": args.split_version,
-        "dataset_name": dataset_dir.name,
+        "dataset_name": dataset_name,
         "generated_at": datetime.now(UTC).isoformat(),
         "source": {
             "strategy": "areas-python-knee3d-compatible",
@@ -162,8 +230,7 @@ def main() -> None:
         "val": _serialize_cases(val_cases),
     }
 
-    with output_path.open("w") as fh:
-        json.dump(payload, fh, indent=2)
+    _write_json(output_path, payload, s3_client)
 
     print(f"Generated split file: {output_path}")
     print(f"Train cases: {len(train_cases)}")
