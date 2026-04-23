@@ -1,0 +1,10 @@
+boto3
+nibabel
+numpy
+scikit-learn
+simpleitk
+pandas
+matplotlib
+seaborn
+tifffile
+graphviz

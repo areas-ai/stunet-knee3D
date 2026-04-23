@@ -89,6 +89,22 @@ git clone https://github.com/Ziyan-Huang/STU-Net.git
 cd nnUNet-2.2
 pip install -e .
 ```
+For the Knee3D integration in this fork, you can also create a repo-local virtualenv that includes the dataset/S3 tooling used by `knee3d/scripts/`:
+```
+cd /path/to/stunet-knee3D
+bash scripts/setup_local_env.sh
+source .venv/bin/activate
+```
+This default setup is intentionally lightweight and is sufficient for the S3/dataset tooling used by `knee3d/scripts/`.
+If you also want the local env to install `nnUNet-2.2` and its heavier training dependencies, run:
+```
+WITH_NNUNET=1 bash scripts/setup_local_env.sh
+```
+If local disk space is too tight to reinstall scientific Python packages, you can create a repo-local STU-Net env that reuses an existing environment's `site-packages`:
+```
+SHARED_SITE_PACKAGES=/path/to/other/.venv/lib/python3.12/site-packages bash scripts/setup_local_env.sh
+```
+The Docker image remains the reference runtime for actual SageMaker `train` and `infer` execution.
 If you have installed nnUNetv1 already. You can just copy the following files in this repo to your nnUNet repository.
 ```
 copy /network_training/* nnunet/training/network_training/
