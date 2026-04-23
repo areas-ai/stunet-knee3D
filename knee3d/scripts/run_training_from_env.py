@@ -21,6 +21,13 @@ def _require_env(name: str) -> str:
     return value
 
 
+def _optional_env(name: str) -> str | None:
+    value = os.environ.get(name)
+    if not value:
+        return None
+    return value
+
+
 def _flag_from_env(name: str) -> bool:
     return os.environ.get(name, "false").lower() in {"1", "true", "yes", "on"}
 
@@ -44,13 +51,15 @@ def main() -> None:
         os.environ.get("STUNET_FOLD", "0"),
         "--split-source",
         _require_env("STUNET_SPLIT_SOURCE_S3_URI"),
-        "--validation-report-source",
-        _require_env("STUNET_VALIDATION_REPORT_SOURCE_S3_URI"),
         "--pretrained-weights",
         _require_env("STUNET_PRETRAINED_WEIGHTS_S3_URI"),
         "--num-gpus",
         os.environ.get("STUNET_NUM_GPUS", "1"),
     ]
+
+    validation_report_source = _optional_env("STUNET_VALIDATION_REPORT_SOURCE_S3_URI")
+    if validation_report_source:
+        cmd.extend(["--validation-report-source", validation_report_source])
 
     output_s3_uri = os.environ.get("STUNET_OUTPUT_S3_URI")
     if output_s3_uri:
