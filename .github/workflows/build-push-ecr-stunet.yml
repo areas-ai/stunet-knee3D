@@ -72,8 +72,8 @@ jobs:
           context: .
           push: true
           tags: |
-            ${{ steps.login-ecr.outputs.registry }}/stu-net/training:${{ steps.tags.outputs.IMAGE_TAG }}
-            ${{ steps.login-ecr.outputs.registry }}/stu-net/training:latest
+            ${{ steps.login-ecr.outputs.registry }}/knee3d/model:stunet-${{ steps.tags.outputs.IMAGE_TAG }}
+            ${{ steps.login-ecr.outputs.registry }}/knee3d/model:stunet-latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
@@ -84,5 +84,5 @@ jobs:
           echo "### 🐳 STU-Net Docker Image Published" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Registry**: ${{ steps.login-ecr.outputs.registry }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Repository**: stu-net/training" >> $GITHUB_STEP_SUMMARY
-          echo "**Tags**: ${{ steps.tags.outputs.IMAGE_TAG }}, latest" >> $GITHUB_STEP_SUMMARY
+          echo "**Repository**: knee3d/model" >> $GITHUB_STEP_SUMMARY
+          echo "**Tags**: stunet-${{ steps.tags.outputs.IMAGE_TAG }}, stunet-latest" >> $GITHUB_STEP_SUMMARY
